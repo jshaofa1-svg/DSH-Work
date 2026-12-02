@@ -1,0 +1,5 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DSH-Work · 流程编排</title><link rel="stylesheet" href="/editor.css"><main>
+<header><div><h1>流程编排</h1><small id="version">正在读取生效版本</small></div><div class="tools"><button id="reload">重载</button><button id="import">导入 JSON</button><input type="file" accept=".json" id="file" hidden><button id="export">导出 JSON</button><a href="/api/sop" download="SOP.md">导出 SOP</a><button id="publish" class="primary">发布流程</button></div></header>
+<p role="status" id="status"></p><nav id="crumbs" aria-label="画布层级"></nav>
+<div id="workspace"><section><div class="canvas-tools"><button id="add">＋ 节点</button><button id="constraints">编辑本层约束</button><small>拖动节点排版，从输出端拖至下一节点的输入端连线。</small></div><div id="viewport"><div id="board"><svg id="lines" aria-hidden="true"></svg><div id="nodes"></div></div></div></section>
+<aside id="inspector"><h2>节点设置</h2><div id="fields"></div></aside></div></main><script type="module" src="/editor.js"></script></html>

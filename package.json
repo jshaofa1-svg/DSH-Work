@@ -1,0 +1,14 @@
+{
+  "name": "dsh-work",
+  "version": "0.1.0",
+  "description": "Versioned hierarchical workflows and per-agent SOPs for DeepSeek Harness",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {".":"./index.js","./package.json":"./package.json"},
+  "files": ["index.js","cli.js","lib/*.js","lib/roster.py","web","examples","cordis.patch.yml","README.md","GUIDE.md","LICENSE"],
+  "scripts": {"start":"node cli.js","test":"node --test test/*.test.js"},
+  "engines": {"node":">=22"},
+  "dsh": {"bundle":{"patch":"./cordis.patch.yml"}},
+  "repository": {"type":"git","url":"git+https://github.com/jshaofa-ui/DSH-Work.git"},
+  "license":"MIT"
+}

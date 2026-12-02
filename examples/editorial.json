@@ -1,0 +1,7 @@
+{"schema":1,"nodes":[
+  {"id":"root","parent":null,"name":"Company workflow","bot":"","input":"","output":"","gate":"Respect the approved scope.","deps":[],"x":0,"y":0},
+  {"id":"editorial","parent":"root","name":"Editorial","bot":"","input":"Brief","output":"Publication package","gate":"Confirm audience and rights.","deps":[],"x":32,"y":32},
+  {"id":"review","parent":"editorial","name":"Review","bot":"","input":"Draft","output":"Review notes","gate":"Support each correction with a source.","deps":[],"x":32,"y":32},
+  {"id":"handover","parent":"editorial","name":"Handover","bot":"","input":"Review notes","output":"Approved copy","gate":"Attach reviewer approval.","deps":["review"],"x":300,"y":32},
+  {"id":"sources","parent":"review","name":"Check sources","bot":"","input":"References","output":"Checked references","gate":"Open every cited reference.","deps":[],"x":32,"y":32}
+]}
