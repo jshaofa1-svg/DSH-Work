@@ -9,6 +9,6 @@
   "scripts": {"start":"node cli.js","test":"node --test test/*.test.js"},
   "engines": {"node":">=22"},
   "dsh": {"bundle":{"patch":"./cordis.patch.yml"}},
-  "repository": {"type":"git","url":"git+https://github.com/jshaofa-ui/DSH-Work.git"},
+  "repository": {"type":"git","url":"git+https://github.com/jshaofa1-svg/DSH-Work.git"},
   "license":"MIT"
 }
