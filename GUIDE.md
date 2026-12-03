@@ -13,3 +13,9 @@
 Choose an actor, event or decision before adding a node, or change its type in the inspector. Draw a connection from an output port to an input port. You can also select a target in the inspector and add the connection with the keyboard. Click a line or its label to edit the event name, condition and deliverable, or to delete that connection. Separate connections may share the same endpoints. A decision can return work for revision and can route exceptions to a human reviewer.
 
 Prerequisites are blocking dependencies and must remain acyclic. Event transitions can loop. Existing documents load with their original prerequisites intact. Actor assignments, decisions, branch conditions and deliverables are included in exported Markdown and the applicable agent SOP. Keep private workflows in the local version store.
+
+## Editing and recovery
+
+Use the left component buttons or drag a staff member from the searchable roster onto the canvas. Drag an output port to an input port to preview and create a transition. The inspector edits the selected node or transition. Publish persists the draft with a version check. The history selector opens an immutable revision for inspection and export.
+
+Membership transfers keep existing handoffs in their original canvas using a bound actor reference. Published revisions are validated before activation. A broken head recovers the latest readable complete revision. A temporarily unreadable roster displays the last publication and a diagnostic with a retry action.

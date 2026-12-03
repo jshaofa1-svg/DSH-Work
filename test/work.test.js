@@ -84,3 +84,30 @@ test('parallel branches, rejection loops and downstream gates survive publicatio
   assert.match(s.prompt(f.session).text,/Escalate/);
   v.doc.edges[0].to='root';assert.throws(()=>validate(v.doc),/同一画布/);
 });
+
+test('older roster writer leaving cross-canvas edges restores a valid revision and preserves all handoffs',t=>{
+  const f=fixture(t),s=new Store(f.options),v=s.sync(), staff=v.doc.nodes.find(n=>n.id.startsWith('staff-'));
+  const other=node('review',staff.parent,'Review',{type:'decision',deps:[staff.id]});v.doc.nodes.push(other);
+  const good=s.publish(v.doc,v.version);
+  f.state.bots[f.id].sectionId='sec-22222222';f.write();
+  const invalid=structuredClone(s.current().doc);invalid.nodes.find(n=>n.id===staff.id).parent='dept-sec-22222222';
+  const corrupt='9999999999999-aaaaaaaa',bad=s.revision(corrupt);
+  fs.mkdirSync(bad);fs.writeFileSync(path.join(bad,'workflow.json'),JSON.stringify(invalid));fs.writeFileSync(path.join(bad,'SOP.md'),'legacy');
+  fs.writeFileSync(path.join(s.dir,'current.json'),JSON.stringify({version:corrupt,source:'roster'}));
+  const recovered=s.snapshot();assert.match(recovered.warning,/已恢复最近有效版本/);assert.notEqual(recovered.version,corrupt);
+  assert.ok(s.history().includes(good));assert.ok(!s.history().includes(corrupt));
+  const edge=recovered.doc.edges.find(e=>e.to==='review'),alias=recovered.doc.nodes.find(n=>n.id===edge.from);
+  assert.equal(alias.bot,f.id);assert.equal(alias.parent,other.parent);
+  assert.equal(recovered.doc.nodes.find(n=>n.id===staff.id).parent,'dept-sec-22222222');
+  assert.equal(s.head().version,recovered.version);assert.equal(s.snapshot(true).warning,'');
+});
+test('cold restart during roster failure still serves last publication, directory, session SOP and recovery',async t=>{
+  const f=fixture(t),previous=new Store(f.options),v=previous.sync();fs.unlinkSync(f.options.source);
+  const s=new Store(f.options),srv=serve(s);await once(srv,'listening');t.after(()=>srv.close());
+  const base='http://127.0.0.1:'+srv.address().port,res=await fetch(base+'/api/current?refresh=1'),active=await res.json();
+  assert.equal(res.status,200);assert.equal(active.version,v.version);assert.equal(active.bots.length,1);assert.match(active.warning,/自动同步暂停/);
+  assert.match(s.prompt(f.session).text,/Reviewer/);
+  assert.equal((await fetch(base+'/api/sop')).status,200);assert.equal((await (await fetch(base+'/api/version?id='+v.version)).json()).version,v.version);
+  f.write();assert.equal(s.snapshot(true).warning,'');fs.writeFileSync(path.join(s.dir,'current.json'),'{');
+  assert.equal(s.current().version,v.version);
+});
