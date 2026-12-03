@@ -7,3 +7,9 @@
 - Host file events, periodic refresh, and prompt assembly all check the roster. New staff receive a role canvas and a default execution step. Moving an employee preserves their nested work and removes invalid cross-canvas edges. Historical versions remain immutable. Agents without a department appear under “未分组”.
 - The roster reader selects only IDs, section names, bot names and session ownership. It skips message text, credentials and custom instructions. The editor binds to loopback and rejects cross-origin writes. Use an isolated private instance for each OS user. Workflow files are local business data and should not be committed with plugin source.
 - Disable or remove the bundle and reload the DSH profile to detach the prompt hook. Stop any standalone editor separately. The plugin does not modify Bot instructions or the DSH state file.
+
+## Events, decisions and handoffs
+
+Choose an actor, event or decision before adding a node, or change its type in the inspector. Draw a connection from an output port to an input port. You can also select a target in the inspector and add the connection with the keyboard. Click a line or its label to edit the event name, condition and deliverable, or to delete that connection. Separate connections may share the same endpoints. A decision can return work for revision and can route exceptions to a human reviewer.
+
+Prerequisites are blocking dependencies and must remain acyclic. Event transitions can loop. Existing documents load with their original prerequisites intact. Actor assignments, decisions, branch conditions and deliverables are included in exported Markdown and the applicable agent SOP. Keep private workflows in the local version store.

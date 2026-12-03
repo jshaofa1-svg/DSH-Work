@@ -54,3 +54,33 @@ test('loopback editor accepts same-origin publish and rejects cross-origin or st
   assert.equal((await send('https://example.org')).status,403);
   assert.equal((await send(url)).status,200);assert.equal((await send(url)).status,409);
 });
+
+test('legacy dependencies migrate once and retain their ordering constraint',()=>{
+  const legacy={schema:1,nodes:[node('root',null,'Company'),node('dept','root','Team'),
+    node('step-review','root','Review',{deps:['dept']})]};
+  for(const n of legacy.nodes)delete n.type;
+  const doc=validate(legacy);
+  assert.deepEqual(doc.nodes.map(n=>n.type),['actor','actor','event']);
+  assert.equal(doc.edges[0].kind,'dependency');
+  assert.equal(validate(structuredClone(doc)).edges.length,1);
+});
+test('parallel branches, rejection loops and downstream gates survive publication and hot assembly',async t=>{
+  const {createEdge,removeEdge}=await import('../web/graph.js');
+  const f=fixture(t),s=new Store(f.options),v=s.sync();
+  const staff=v.doc.nodes.find(n=>n.id.startsWith('staff-'));
+  const check=node('review',staff.id,'Review',{type:'decision',bot:f.id});
+  const edit=node('revise',staff.id,'Revise',{type:'event',bot:f.id});
+  v.doc.nodes.push(check,edit);
+  const a=createEdge(check.id,edit.id,{label:'Return',condition:'Missing proof',artifact:'Issue list'});
+  const b=createEdge(check.id,edit.id,{label:'Escalate',condition:'Needs approval'});
+  v.doc.edges.push(a,b,createEdge(edit.id,check.id,{label:'Resubmit'}));
+  const version=s.publish(v.doc,v.version);
+  for(const txt of [s.prompt(f.session).text,fs.readFileSync(path.join(s.revision(version),'SOP.md'),'utf8')]){
+    assert.match(txt,/判定「Review」 → \[Return · 条件：Missing proof · 交付：Issue list\] → 事件「Revise」/);
+    assert.match(txt,/Escalate/);assert.match(txt,/Resubmit/);
+  }
+  removeEdge(v.doc,a.id);s.publish(v.doc,version);
+  assert.doesNotMatch(s.prompt(f.session).text,/Missing proof/);
+  assert.match(s.prompt(f.session).text,/Escalate/);
+  v.doc.edges[0].to='root';assert.throws(()=>validate(v.doc),/同一画布/);
+});

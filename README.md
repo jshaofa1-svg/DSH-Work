@@ -7,7 +7,7 @@ A local workflow editor and system-prompt plugin for DeepSeek Harness. Departmen
 Requires Node.js 22 or later, Python 3 and a DSH profile running ds-bot. In the Electron desktop application, open **Settings → Plugins → Add plugin**, enter the release tarball URL below, then enable the bundle. Some Desktop versions reserve this profile for the application manager. For a CLI-managed web profile:
 
 ```sh
-dsh plugin --profile web add https://github.com/jshaofa1-svg/DSH-Work/releases/download/v0.1.0/dsh-work-0.1.0.tgz
+dsh plugin --profile web add https://github.com/jshaofa1-svg/DSH-Work/releases/download/v0.2.0/dsh-work-0.2.0.tgz
 ```
 
 Enable the bundle in the profile and reload it when active work permits. The included Cordis patch mounts the host plugin. Open [the local workflow editor](http://127.0.0.1:18767/). The editor also runs independently with `npm start` from a checkout. The DSH host plugin supplies the system-prompt hook.
