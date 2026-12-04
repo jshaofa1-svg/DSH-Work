@@ -14,7 +14,7 @@ ID = re.compile(rb'"(?:session-[0-9a-f-]{8,48}|sec-[0-9a-f]{8}|[0-9a-f]{8}-[0-9a
 LABEL = re.compile(r'[\w\u4e00-\u9fff .:/()（）·+、，-]{1,86}', re.UNICODE)
 UNSAFE = re.compile(r'(?i)(?:password|bearer|secret|api.?key|token|sk-|gh[pousr]_|https?://|[a-z\d_]{30,})')
 BOT = {'id':'id','name':'label','sectionId':'id','sessionId':'id','segments':[{'sessionId':'id'}]}
-SCHEMA = {'sections':[{'id':'id','name':'label'}],'bots':{'*':BOT},
+SCHEMA = {'mainBotId':'id', 'mainBotIds':['id'], 'sections':[{'id':'id','name':'label'}],'bots':{'*':BOT},
           'rooms':{'*':{'sessions':{'*':'id'},'segments':{'*':[{'sessionId':'id'}]}}}}
 ENUM = set()
 
@@ -86,20 +86,26 @@ def project(buf, schema=SCHEMA):
 
 def roster(state):
     sections = [s for s in state['sections'] if s.get('id') and s.get('name')]
-    bots, owners = [], {}
+    bots, owners, rooms, session_rooms = [], {}, [], {}
+    primary = next(iter(state.get('mainBotIds') or []), None) or state.get('mainBotId')
     for key, row in state['bots']:
         bot = row.get('id') or key
         if not bot: continue
-        bots.append({'id':bot,'name':row.get('name') or 'Bot','section':row.get('sectionId')})
+        bots.append({'id':bot,'name':row.get('name') or 'Bot','section':None if bot==primary else row.get('sectionId'), 'primary':bot==primary,'sessionId':row.get('sessionId') or bot})
         for sid in [bot,row.get('sessionId'),*(s.get('sessionId') for s in row.get('segments',[]))]:
             if sid: owners[sid]=bot
-    for _, room in state.get('rooms',[]):
+    for room_id, room in state.get('rooms',[]):
+        if room_id: rooms.append({'id':room_id})
         for bot,sid in room.get('sessions',[]):
-            if bot and sid: owners[sid]=bot
+            if bot and sid:
+                owners[sid]=bot
+                if room_id: session_rooms[sid]=room_id
         for bot,parts in room.get('segments',[]):
             for part in parts:
-                if bot and part.get('sessionId'): owners[part['sessionId']]=bot
-    return {'sections':sections,'bots':bots,'owners':owners}
+                if bot and part.get('sessionId'):
+                    owners[part['sessionId']]=bot
+                    if room_id: session_rooms[part['sessionId']]=room_id
+    return {'sections':sections,'bots':bots,'owners':owners,'rooms':rooms,'sessionRooms':session_rooms}
 
 if __name__ == '__main__':
     with open(sys.argv[1], 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:

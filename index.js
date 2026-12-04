@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {Store} from './lib/store.js';
 import {serve} from './lib/server.js';
+import {installDispatchHost} from './lib/dispatch.js';
 export const name='dsh-work';
+export const inject=['sessionController','systemPrompt'];
 
 export function apply(ctx,config={}){
   const store=new Store(config);
@@ -14,6 +16,7 @@ export function apply(ctx,config={}){
   // always reads the local version store, never a service discovered by port.
   const server=config.editor===false?null:serve(store);
   server?.on('error',e=>logger.warn('DSH-Work editor: '+e.code));
+  installDispatchHost(ctx,store);
   sync();
   let pending,watcher;
   try{watcher=fs.watch(path.dirname(store.source),(_,file)=>{if(file===path.basename(store.source)){clearTimeout(pending);pending=setTimeout(sync,200)}})}catch{logger.warn('Roster watcher unavailable; periodic sync remains active')}

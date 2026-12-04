@@ -7,7 +7,7 @@ A local workflow editor and system-prompt plugin for DeepSeek Harness. Departmen
 Requires Node.js 22 or later, Python 3 and a DSH profile running ds-bot. In the Electron desktop application, open **Settings → Plugins → Add plugin**, enter the release tarball URL below, then enable the bundle. Some Desktop versions reserve this profile for the application manager. For a CLI-managed web profile:
 
 ```sh
-dsh plugin --profile web add https://github.com/jshaofa1-svg/DSH-Work/releases/download/v0.3.0/dsh-work-0.3.0.tgz
+dsh plugin --profile web add https://github.com/jshaofa1-svg/DSH-Work/releases/download/v0.4.0/dsh-work-0.4.0.tgz
 ```
 
 Enable the bundle in the profile and reload it when active work permits. The included Cordis patch mounts the host plugin. Open [the local workflow editor](http://127.0.0.1:18767/). The editor also runs independently with `npm start` from a checkout. The DSH host plugin supplies the system-prompt hook.
@@ -17,5 +17,7 @@ Enable the bundle in the profile and reload it when active work permits. The inc
 The editor reads roster metadata from the local ds-bot state. It creates a department canvas and a role template for each employee, and tracks moves by stable bot ID. Start with the bundled editorial example or edit the live graph. Select a node to edit its inputs, outputs and acceptance criteria. Drag a connector or select dependencies in the inspector. Open a node to edit its subcanvas.
 
 Publishing validates the hierarchy and dependency graph. On each matching prompt assembly the host reads the current version and includes the applicable constraints and SOP. The plugin supplies instructions and evidence requirements. Human review and the host's existing permissions remain responsible for enforcement.
+
+Each parent-level handoff appears as a stable IN or OUT interface on the child canvas. Internal steps can connect to those interfaces; the operator can return to the parent handoff from either interface. Parent edits update the child interfaces, while the published SOP describes the cross-level path. Clearing a layer keeps its interface nodes. The editor can connect unlinked first and last steps before publishing.
 
 See [the operator guide](GUIDE.md) for versioning, configuration and rollback. Run `npm test` for the integration tests. Licensed under MIT.

@@ -26,12 +26,12 @@ test('nested SOP, atomic versioning, roster addition and transfer preserve edita
   for(let i=0;i<8;i++){const id='stage-'+i;v.doc.nodes.push(node(id,parent,'Stage '+i,{bot:f.id,gate:'gate-'+i}));parent=id}
   const saved=s.publish(v.doc,v.version);assert.throws(()=>s.publish(v.doc,v.version),/CONFLICT/);
   const text=s.prompt(f.session).text;assert.match(text,/gate-7/);assert.match(text,/Editorial/);assert.ok(!text.includes('PRIVATE_SENTINEL'));
-  assert.match(fs.readFileSync(path.join(s.revision(saved),'SOP.md'),'utf8'),/Stage 7/);
-  const previous=fs.readFileSync(path.join(s.revision(saved),'workflow.json'),'utf8');
+  assert.match(fs.readFileSync(path.join(s.revision(saved),'岗位SOP.md'),'utf8'),/Stage 7/);
+  const previous=fs.readFileSync(path.join(s.revision(saved),'流程方案.json'),'utf8');
   f.state.bots[f.id].sectionId='sec-22222222';const id='session-'+randomUUID();f.state.bots[id]={id,name:'Assistant',sectionId:'sec-11111111'};f.write();
   const next=s.sync();assert.notEqual(next.version,saved);assert.equal(next.doc.nodes.find(n=>n.id===emp.id).parent,'dept-sec-22222222');
   assert.match(s.prompt(f.session).text,/Operations/);assert.match(s.prompt(id).text,/岗位执行与验收/);
-  assert.equal(fs.readFileSync(path.join(s.revision(saved),'workflow.json'),'utf8'),previous);
+  assert.equal(fs.readFileSync(path.join(s.revision(saved),'流程方案.json'),'utf8'),previous);
   assert.equal(s.sync().version,next.version);assert.equal(s.prompt('unrelated'),null);
 });
 test('invalid topology cannot change the head',t=>{
@@ -75,7 +75,7 @@ test('parallel branches, rejection loops and downstream gates survive publicatio
   const b=createEdge(check.id,edit.id,{label:'Escalate',condition:'Needs approval'});
   v.doc.edges.push(a,b,createEdge(edit.id,check.id,{label:'Resubmit'}));
   const version=s.publish(v.doc,v.version);
-  for(const txt of [s.prompt(f.session).text,fs.readFileSync(path.join(s.revision(version),'SOP.md'),'utf8')]){
+  for(const txt of [s.prompt(f.session).text,fs.readFileSync(path.join(s.revision(version),'岗位SOP.md'),'utf8')]){
     assert.match(txt,/判定「Review」 → \[Return · 条件：Missing proof · 交付：Issue list\] → 事件「Revise」/);
     assert.match(txt,/Escalate/);assert.match(txt,/Resubmit/);
   }
@@ -110,4 +110,23 @@ test('cold restart during roster failure still serves last publication, director
   assert.equal((await fetch(base+'/api/sop')).status,200);assert.equal((await (await fetch(base+'/api/version?id='+v.version)).json()).version,v.version);
   f.write();assert.equal(s.snapshot(true).warning,'');fs.writeFileSync(path.join(s.dir,'current.json'),'{');
   assert.equal(s.current().version,v.version);
+});
+test('export and prompt omit a removed role even when an older writer regenerated it',async t=>{
+  const {removeNode}=await import('../web/graph.js');
+  const f=fixture(t),s=new Store(f.options),v=s.sync();
+  const old=structuredClone(v.doc),staff=v.doc.nodes.find(n=>n.bot===f.id);
+  removeNode(v.doc,staff.id);
+  const version=s.publish(v.doc,v.version);
+  old.excludedRosterNodes=v.doc.excludedRosterNodes;
+  fs.writeFileSync(path.join(s.revision(version),'流程方案.json'),JSON.stringify(old));
+  fs.writeFileSync(path.join(s.revision(version),'岗位SOP.md'),'Reviewer');
+  assert.doesNotMatch(s.markdown(version),/Reviewer/);
+  assert.doesNotMatch(s.prompt(f.session).text,/Reviewer/);
+  assert.equal(s.sync().version,version);
+});
+test('consecutive publications still sort in commit order in the same millisecond',t=>{
+  const s=new Store(fixture(t).options);
+  t.mock.method(Date,'now',()=>1800000000000);
+  const a=s.sync(), b=s.publish(a.doc,a.version), c=s.publish(a.doc,b);
+  assert.deepEqual(s.history(),[c,b,a.version]);
 });
