@@ -77,6 +77,8 @@ $('#fullscreen').onclick=async()=>{
   }
 };
 $('#statusToggle').onclick=()=>{statusVisible=!statusVisible;$('#statusToggle').setAttribute('aria-pressed',String(statusVisible));board()};
+$('#marqueeToggle').onclick=()=>{marqueeEnabled=!marqueeEnabled;$('#marqueeToggle').setAttribute('aria-pressed',String(marqueeEnabled));if(!marqueeEnabled)$('#selectionBox').hidden=true;status(marqueeEnabled?'框选模式：直接拖动画布即可框选节点':'已退出框选模式，按住 Shift 拖拽仍可框选')};
+$('#snapToggle').onclick=()=>{snapEnabled=!snapEnabled;$('#snapToggle').setAttribute('aria-pressed',String(snapEnabled));status(snapEnabled?'节点对齐磁吸已开启（拖动时吸附网格与相邻节点）':'节点对齐磁吸已关闭')};
 document.addEventListener('fullscreenchange',()=>{
   const full=!!document.fullscreenElement;
   $('#fullscreen').textContent=full?'退出全屏':'全屏';
@@ -724,7 +726,34 @@ $('#nodes').onpointerdown=e=>{
   drag={pointer:e.pointerId,id:n.id,ids,wire,sx:e.clientX,sy:e.clientY,positions:ids.map(id=>({id,x:get(id).x,y:get(id).y}))};
   vp.classList.toggle('wiring',!!drag.wire);$('#nodes').setPointerCapture(e.pointerId);
 };
-$('#nodes').onpointermove=e=>{if(drag?.pointer!==e.pointerId)return;if(drag.wire){const a=anchorPoint(get(drag.id),drag.wire),b=camera.world(e.clientX,e.clientY);$('#preview path').setAttribute('d',`M ${a.x} ${a.y} L ${b.x} ${b.y}`);return}for(const p of drag.positions){const n=get(p.id);n.x=Math.round(p.x+(e.clientX-drag.sx)/camera.scale);n.y=Math.round(p.y+(e.clientY-drag.sy)/camera.scale)}scheduleDragBoard()};
+$('#nodes').onpointermove=e=>{if(drag?.pointer!==e.pointerId)return;if(drag.wire){const a=anchorPoint(get(drag.id),drag.wire),b=camera.world(e.clientX,e.clientY);$('#preview path').setAttribute('d',`M ${a.x} ${a.y} L ${b.x} ${b.y}`);return}
+  for(const p of drag.positions){const n=get(p.id);let nx=Math.round(p.x+(e.clientX-drag.sx)/camera.scale),ny=Math.round(p.y+(e.clientY-drag.sy)/camera.scale);
+    if(snapEnabled){const s=snapPoint(nx,ny,p.id,drag.positions);nx=s.x;ny=s.y}
+    n.x=nx;n.y=ny}
+  scheduleDragBoard()};
+const SNAP=10;
+function snapPoint(x,y,movingId,moving){
+  // 网格吸附（20px）
+  const gx=Math.round(x/20)*20,gy=Math.round(y/20)*20;
+  if(Math.abs(gx-x)<=SNAP&&Math.abs(gy-y)<=SNAP){x=gx;y=gy}
+  // 与相邻节点（非本组拖动）边缘/中线吸附
+  const w=200,h=96;
+  for(const other of children()){
+    if(other.id===movingId||moving?.some(q=>q.id===other.id))continue;
+    const ox=other.x,oy=other.y,oxc=other.x+w/2,oyc=other.y+h/2;
+    const yNear=Math.abs(y-oy)<=SNAP, yMid=Math.abs(y+h/2-oyc)<=SNAP, yBot=Math.abs(y+h-oy-h)<=SNAP;
+    const xNear=Math.abs(x-ox)<=SNAP, xMid=Math.abs(x+w/2-oxc)<=SNAP, xBot=Math.abs(x+w-ox-w)<=SNAP;
+    // 水平吸附（对齐左/中/右边缘）
+    if(xNear&&(yNear||yMid||yBot))x=ox;
+    else if(xMid&&(yNear||yMid||yBot))x=oxc-w/2;
+    else if(xBot&&(yNear||yMid||yBot))x=ox+w-w;
+    // 垂直吸附（对齐上/中/下边缘）
+    if(yNear&&(xNear||xMid||xBot))y=oy;
+    else if(yMid&&(xNear||xMid||xBot))y=oyc-h/2;
+    else if(yBot&&(xNear||xMid||xBot))y=oy+h-h;
+  }
+  return {x,y};
+}
 $('#nodes').onpointerup=e=>{
   if(drag?.pointer!==e.pointerId)return;const d=drag;drag=null;$('#preview path').removeAttribute('d');const n=get(d.id);
   if(d.wire){const port=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-port]');vp.classList.remove('wiring');const to=port?.closest('.node')?.dataset.id;if(to&&to!==n.id){connect(n.id,to,{fromAnchor:d.wire,toAnchor:port.dataset.port});return}}
@@ -734,14 +763,14 @@ $('#nodes').onpointercancel=e=>{
   if(drag?.pointer!==e.pointerId)return;
   for(const p of drag.positions){const n=get(p.id);n.x=p.x;n.y=p.y}drag=null;vp.classList.remove('wiring');$('#preview path').removeAttribute('d');board();
 };
-let marquee=null,pendingMarquee=null;
+let marquee=null,pendingMarquee=null,marqueeEnabled=false,snapEnabled=true;
 const startMarquee=(e,initial)=>{
   const rect=vp.getBoundingClientRect();
   marquee={pointer:e.pointerId,x:e.clientX-rect.left,y:e.clientY-rect.top,world:camera.world(e.clientX,e.clientY),initial:initial?new Set(initial):new Set(selectedIds)};
   pendingMarquee=null;vp.setPointerCapture(e.pointerId);$('#selectionBox').hidden=false;
 };
 vp.addEventListener('pointerdown',e=>{
-  if(e.button!==0||!e.shiftKey||!doc)return;
+  if(e.button!==0||(!e.shiftKey&&!marqueeEnabled)||!doc)return;
   if(e.target.closest('.node,[data-edge]')){
     // 从节点/连线附近起手拖动也能框选：先延迟接管，移动超阈值才转框选
     pendingMarquee={pointer:e.pointerId,sx:e.clientX,sy:e.clientY,active:false};

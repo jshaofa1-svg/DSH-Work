@@ -98,13 +98,13 @@ function portStub(point,key,inset,fan){
   return {end:far,points:[point,slide,far]};
 }
 function orthogonal(p,q,k,l,lane,fanFrom=0,fanTo=0){
-  const inset=Math.max(14,Math.min(44,distance(p,q)*.18)),vertical=anchors[k][3]!==0;
+  const inset=Math.max(8,Math.min(44,distance(p,q)*.18)),vertical=anchors[k][3]!==0;
   const start=portStub(p,k,inset,fanFrom),finish=portStub(q,l,inset,fanTo),a=start.end,b=finish.end;
   const mid=(vertical?(a.y+b.y):(a.x+b.x))/2+lane;
   return renderPath([...start.points,...(vertical?[{x:a.x,y:mid},{x:b.x,y:mid}]:[{x:mid,y:a.y},{x:mid,y:b.y}]),...finish.points.slice().reverse()]);
 }
 function detour(p,q,k,l,fanFrom,fanTo,nodes,previous,source,target){
-  const inset=Math.max(14,Math.min(44,distance(p,q)*.18));
+  const inset=Math.max(8,Math.min(44,distance(p,q)*.18));
   const start=portStub(p,k,inset,fanFrom),finish=portStub(q,l,inset,fanTo),a=start.end,b=finish.end;
   const nearby=nodes.filter(n=>n.x<Math.max(a.x,b.x)+320&&n.x+200>Math.min(a.x,b.x)-320&&n.y<Math.max(a.y,b.y)+320&&n.y+96>Math.min(a.y,b.y)-320);
   const rects=nearby.map(n=>({left:n.x-8,right:n.x+208,top:n.y-8,bottom:n.y+104}));
