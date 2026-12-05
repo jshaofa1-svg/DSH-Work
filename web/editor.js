@@ -1,17 +1,41 @@
 import {mountProfileEditor} from './profiles.js';
 import {mountAI} from './ai.js';
 import {anchors,anchorPoint,route,arrange} from './routes.js';
+import {insideBox,alignNodes} from './selection.js';
+import {searchWorkflow} from './search.js';
+import {minimapLayout} from './minimap.js';
 import {attachCamera,frameNodes} from './camera.js';
 import {types,normalize,syncBoundaries,connectBoundaries,createEdge,removeEdge,removeNode,clearLevel} from './graph.js';
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let ai,selectedEdge=null;
 let sections=[],viewing='',savedView=null,versionKey='',lastWarning='';
-let doc,base,bots=[],current='root',selected='root',dirty=false,loading=false;
+let doc,base,bots=[],botStatus=new Map(),statusVisible=false,current='root',selected='root',selectedIds=new Set(),dirty=false,loading=false;
+let publishing=false;
 const get=id=>doc.nodes.find(n=>n.id===id),children=()=>doc.nodes.filter(n=>n.parent===current);
-const status=text=>$('#status').textContent=text;
+const versionName=(id,label)=>{
+  const date=new Date(Number(String(id).split('-')[0]));
+  return Number.isNaN(date.getTime())?label:label+' · '+date.toLocaleString('zh-CN');
+};
+function showVersion(id,label,detail=''){
+  $('#version').textContent=versionName(id,label)+detail;
+  $('#version').title='内部版本 ID：'+id;
+}
+let statusTimer=null;
+const status=(text,ttl=4000)=>{
+  const el=$('#status'),fb=$('#feedback');
+  if(!el)return;
+  el.textContent=text;
+  fb.classList.remove('fade-out');
+  if(statusTimer){clearTimeout(statusTimer);statusTimer=null}
+  if(ttl>0)statusTimer=setTimeout(()=>{fb.classList.add('fade-out');statusTimer=null},ttl);
+};
+window.__dshStatus=status;
 const vp=$('#viewport'), library=$('#library'), inspector=$('#inspector');
-const camera=attachCamera(vp,$('#board'),$('#zoom'),()=>clearSelection());
+const toolbar=$('#toolbar');
+const positionPanels=()=>$('#workspace').style.setProperty('--panel-top',Math.ceil(toolbar.getBoundingClientRect().bottom+12)+'px');
+new ResizeObserver(positionPanels).observe(toolbar);positionPanels();
+const camera=attachCamera(vp,$('#board'),$('#zoom'),()=>clearSelection(),()=>scheduleMiniMap());
 function showLibrary(open){
   library.hidden=!open;
   $('#libraryToggle').textContent=open?'收起组件':'展开组件';
@@ -22,8 +46,8 @@ function inspect(){
   inspector.hidden=false;
 }
 function clearSelection(){
-  inspector.hidden=true;selectedEdge=null;selected=null;
-  if(doc)board();
+  inspector.hidden=true;selectedEdge=null;selected=null;selectedIds.clear();
+  if(doc){board();controls()}
 }
 function visibleBox(){
   // Insets affect framing and insertion only. The canvas always keeps the whole viewport.
@@ -35,7 +59,7 @@ function visibleBox(){
   if(right-left<120){left=pad;right=vp.clientWidth-pad}
   return {x:left,y:top,width:Math.max(1,right-left),height:Math.max(1,bottom-top-pad)};
 }
-function fit(actual=false){if(doc)camera.set(frameNodes(children(),visibleBox(),actual))}
+function fit(actual=false,ids=null){if(doc){const ns=ids?children().filter(n=>ids.has(n.id)):children();camera.set(frameNodes(ns,visibleBox(),actual))}}
 $('#libraryToggle').onclick=()=>{
   if(library.hidden&&vp.clientWidth<=620)inspector.hidden=true;
   showLibrary(library.hidden);
@@ -52,6 +76,7 @@ $('#fullscreen').onclick=async()=>{
     status('浏览器拒绝了原生全屏请求（'+error.message+'）。可使用浏览器菜单进入全屏。');
   }
 };
+$('#statusToggle').onclick=()=>{statusVisible=!statusVisible;$('#statusToggle').setAttribute('aria-pressed',String(statusVisible));board()};
 document.addEventListener('fullscreenchange',()=>{
   const full=!!document.fullscreenElement;
   $('#fullscreen').textContent=full?'退出全屏':'全屏';
@@ -65,7 +90,7 @@ function draftState(){
   dirty=JSON.stringify(doc)!==publishedSnapshot;
   try{if(dirty)localStorage.setItem(draftKey,JSON.stringify({base,doc}));else localStorage.removeItem(draftKey)}
   catch{status('本机草稿未保存，请导出 JSON')}
-  $('#version').textContent='生效版本 '+base+(dirty?' · 有未发布编辑':'');
+  showVersion(base,'生效方案',dirty?' · 有未发布编辑':'');
   $('#draftDot').hidden=!dirty;
   controls();
 }
@@ -97,7 +122,7 @@ function clearCanvas(eventsOnly){
   doc=next;clearSelection();change();render();$('#actions').open=false;
 }
 $('#clearAll').onclick=()=>clearCanvas(false);$('#clearEvents').onclick=()=>clearCanvas(true);
-$('#arrange').onclick=()=>{if(doc&&!viewing){arrange(children().filter(n=>n.type!=='boundary'),doc.edges);change();board();fit();$('#actions').open=false}};
+$('#arrange').onclick=()=>{if(doc&&!viewing){arrange(children().filter(n=>n.type!=='boundary'),doc.edges,children().filter(n=>n.type==='boundary'));for(const edge of doc.edges){delete edge.fromAnchor;delete edge.toAnchor}change();board();fit();$('#actions').open=false}};
 $('#connectLevels').onclick=()=>{
   if(!doc||viewing)return;
   const next=structuredClone(doc),count=connectBoundaries(next);
@@ -106,43 +131,254 @@ $('#connectLevels').onclick=()=>{
   doc=next;change();render();status('已补齐 '+count+' 条跨层连线，发布后生效');$('#actions').open=false;
 };
 $('#lineStyle').onclick=()=>{if(doc&&!viewing){doc.lineStyle=doc.lineStyle==='orthogonal'?'curve':'orthogonal';change();board()}};
-function enter(id){if(!doc||!get(id))return;current=id;selectedEdge=null;selected=null;inspector.hidden=true;render();fit()}
+function enter(id){if(!doc||!get(id))return;current=id;selectedEdge=null;selected=null;selectedIds.clear();inspector.hidden=true;render();fit()}
 function returnParent(id){
   const n=get(id);if(n?.type!=='boundary')return;
-  current=n.parent;current=get(current)?.parent||'root';selected=null;selectedEdge=n.boundary.edgeId;
+  current=n.parent;current=get(current)?.parent||'root';selected=null;selectedIds.clear();selectedEdge=n.boundary.edgeId;
   inspector.hidden=true;render();fit();
 }
-let pendingBoard=0;
+let pendingBoard=0,dragPending=0;
+const ns='http://www.w3.org/2000/svg';
+const nodeEls=new Map(),edgeEls=new Map(),handleEls=new Map(),edgeEnds=new Map();
 function scheduleBoard(){
   if(!pendingBoard)pendingBoard=requestAnimationFrame(board);
 }
-function board(){
-  cancelAnimationFrame(pendingBoard);pendingBoard=0;
-  const items=children(),positions=new Map(items.map(n=>[n.id,n]));
-  $('#board').style.width=Math.max(520,...items.map(n=>n.x+280))+'px';$('#board').style.height=Math.max(350,...items.map(n=>n.y+200))+'px';
-  $('#nodes').innerHTML=items.map(n=>`<article tabindex="0" data-id="${esc(n.id)}" class="node type-${n.type} ${n.type==='boundary'?'boundary-'+n.boundary.direction:''} ${!selectedEdge&&n.id===selected?'active':''}" style="left:${Number(n.x)}px;top:${Number(n.y)}px"><small class="badge">${n.type==='boundary'?(n.boundary.direction==='in'?'上级入口 IN':'返回出口 OUT'):types[n.type]}${n.bot?" · Bot":""}</small><strong title="${esc(n.name)}">${esc(n.name)}</strong>${Object.entries(anchors).map(([k,[x,y]])=>`<button class="port" data-port="${k}" aria-label="连接位 ${k.toUpperCase()}" style="left:${100*x}%;top:${100*y}%"></button>`).join('')}<button class="drill">${n.type==='boundary'?'返回上级 ↗':'进入子流程 →'}</button>${!viewing&&!selectedEdge&&selected===n.id&&n.type!=='boundary'?'<button class="delete-node" title="删除节点" aria-label="删除节点">×</button>':''}</article>`).join('');
-  const paths=doc.edges.filter(e=>positions.has(e.from)&&positions.has(e.to));
-  const channels=new Map(),placed=[];
-  const used=[];
-  const markers='<defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="none" stroke="context-stroke"/></marker></defs>';
-  $('#lines').innerHTML=markers+paths.map(e=>{
-    const a=positions.get(e.from),b=positions.get(e.to);
-    const pair=[a.id,b.id].sort().join(':');const index=channels.get(pair)||0;channels.set(pair,index+1);
-    const shift=(index%2?1:-1)*Math.ceil(index/2)*45;
-    const {d,pointAt}=route(a,b,e,doc.lineStyle,used,shift,items);
-    const label=Array.from(e.label||'交接');const short=label.length>13?label.slice(0,12).join('')+'…':label.join('');
-    const w=Math.min(170,Math.max(42,Array.from(short).length*13+14));
-    let x,y;
+function lineLayer(){
+  let layer=$('#lines').querySelector('#edge-layer');
+  if(!layer){
+    $('#lines').innerHTML='<defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="none" stroke="context-stroke"/></marker></defs><g id="edge-layer"></g>';
+    layer=$('#lines').querySelector('#edge-layer');
+  }
+  return layer;
+}
+function nodeElement(n){
+  let el=nodeEls.get(n.id);
+  if(el)return el;
+  el=document.createElement('article');
+  el.tabIndex=0;el.dataset.id=n.id;el.className='node';
+  el.innerHTML=`<small class="badge"></small><strong></strong><small class="live-status" hidden></small>${Object.entries(anchors).map(([k,[x,y]])=>`<button class="port" data-port="${k}" aria-label="连接位 ${k.toUpperCase()}" style="left:${100*x}%;top:${100*y}%"></button>`).join('')}<button class="drill"></button><button class="delete-node" title="删除节点" aria-label="删除节点">×</button>`;
+  nodeEls.set(n.id,el);
+  return el;
+}
+function paintNode(n){
+  const el=nodeElement(n);
+  const cls=`node type-${n.type} ${n.type==='boundary'?'boundary-'+n.boundary.direction:''} ${!selectedEdge&&(n.id===selected||selectedIds.has(n.id))?'active':''}`;
+  if(el.className!==cls)el.className=cls;
+  const left=Number(n.x)+'px',top=Number(n.y)+'px';
+  if(el.style.left!==left)el.style.left=left;
+  if(el.style.top!==top)el.style.top=top;
+  const badge=el.querySelector('.badge');
+  const badgeText=n.type==='boundary'?(n.boundary.direction==='in'?'上级入口 IN':'返回出口 OUT'):types[n.type]+(n.bot?' · Bot':'');
+  if(badge.textContent!==badgeText)badge.textContent=badgeText;
+  const strong=el.querySelector('strong');
+  if(strong.textContent!==n.name)strong.textContent=n.name;
+  if(strong.title!==n.name)strong.title=n.name;
+  const drill=el.querySelector('.drill');
+  const drillText=n.type==='boundary'?'返回上级 ↗':'进入子流程 →';
+  if(drill.textContent!==drillText)drill.textContent=drillText;
+  const live=el.querySelector('.live-status'),s=n.bot&&botStatus.get(n.bot);
+  live.hidden=!statusVisible||!s||n.type!=='actor';
+  if(!live.hidden){
+    const age=Date.now()-(s.activeAt||0),activity=age<86400000?'近期活跃':age<604800000?'本周活跃':'暂无近期活动';
+    live.dataset.activity=age<86400000?'recent':age<604800000?'week':'idle';
+    live.textContent='● '+activity+' · 在办 '+s.openWorks+(s.needsReview?' · 待人工确认':'');
+    live.title=live.textContent;
+  }
+  el.querySelector('.delete-node').hidden=!(!viewing&&!selectedEdge&&selectedIds.size<2&&selected===n.id&&n.type!=='boundary');
+  return el;
+}
+function paintNodes(items){
+  const layer=$('#nodes');
+  const live=new Set(items.map(n=>n.id));
+  for(const [id,el] of nodeEls)if(!live.has(id)){el.remove();nodeEls.delete(id)}
+  let index=0;
+  for(const n of items){
+    const el=paintNode(n);
+    if(layer.children[index]!==el)layer.insertBefore(el,layer.children[index]||null);
+    index++;
+  }
+}
+function edgeElement(e){
+  let g=edgeEls.get(e.id);
+  if(g)return g;
+  g=document.createElementNS(ns,'g');
+  g.setAttribute('data-edge',e.id);g.setAttribute('data-from',e.from);g.setAttribute('data-to',e.to);
+  g.setAttribute('tabindex','0');g.setAttribute('role','button');
+  const title=document.createElementNS(ns,'title');
+  const hit=document.createElementNS(ns,'path');hit.setAttribute('class','hit');
+  const wire=document.createElementNS(ns,'path');wire.setAttribute('class','route');wire.setAttribute('marker-end','url(#arrow)');
+  const box=document.createElementNS(ns,'g');
+  const rect=document.createElementNS(ns,'rect');rect.setAttribute('y','-11');rect.setAttribute('height','22');rect.setAttribute('rx','10');
+  const text=document.createElementNS(ns,'text');text.setAttribute('text-anchor','middle');text.setAttribute('dy','4');
+  box.append(rect,text);g.append(title,hit,wire,box);
+  lineLayer().append(g);
+  edgeEls.set(e.id,g);
+  return g;
+}
+function pathEnds(d){
+  const nums=String(d||'').match(/-?\d+(?:\.\d+)?/g)||[];
+  if(nums.length<4)return null;
+  return {from:{x:+nums[0],y:+nums[1]},to:{x:+nums[nums.length-2],y:+nums[nums.length-1]}};
+}
+function paintEdge(g,e,d,x,y,w,short){
+  const cls=`edge ${e.id===selectedEdge?'picked':''}`;
+  if(g.getAttribute('class')!==cls)g.setAttribute('class',cls);
+  if(g.getAttribute('data-from')!==e.from)g.setAttribute('data-from',e.from);
+  if(g.getAttribute('data-to')!==e.to)g.setAttribute('data-to',e.to);
+  const back=/打回|退回|驳回|拒绝|reject|return/i.test(e.label)?'true':'false';
+  if(g.getAttribute('data-return')!==back)g.setAttribute('data-return',back);
+  const name=e.label||'交接';
+  if(g.getAttribute('aria-label')!==name)g.setAttribute('aria-label',name);
+  const title=g.querySelector('title');
+  const caption=`${e.label} · ${e.condition}`;
+  if(title.textContent!==caption)title.textContent=caption;
+  for(const path of g.querySelectorAll('path'))if(path.getAttribute('d')!==d)path.setAttribute('d',d);
+  const box=g.querySelector('g');
+  const transform=`translate(${x} ${y})`;
+  if(box.getAttribute('transform')!==transform)box.setAttribute('transform',transform);
+  const rect=g.querySelector('rect'),text=g.querySelector('text');
+  if(rect.getAttribute('x')!==String(-w/2))rect.setAttribute('x',String(-w/2));
+  if(rect.getAttribute('width')!==String(w))rect.setAttribute('width',String(w));
+  if(text.textContent!==short)text.textContent=short;
+}
+function drawEdge(e,positions,context){
+  const pair=[e.from,e.to].sort().join(':');
+  const index=context.channels.get(pair)||0;
+  context.channels.set(pair,index+1);
+  if(context.skip&&!context.skip(e))return;
+  const a=positions.get(e.from),b=positions.get(e.to);
+  if(!a||!b)return;
+  const shift=(index%2?1:-1)*Math.ceil(index/2)*45;
+  const used=context.fast?[]:context.used;
+  const spec=context.fast?{...e,fast:true}:e;
+  const {d,pointAt}=route(a,b,spec,doc.lineStyle,used,shift,context.items);
+  edgeEnds.set(e.id,pathEnds(d));
+  const chars=Array.from(e.label||'交接');
+  const short=chars.length>13?chars.slice(0,12).join('')+'…':chars.join('');
+  const w=Math.min(170,Math.max(42,chars.length*13+14));
+  let x,y;
+  if(context.fast)({x,y}=pointAt(.5));
+  else{
     for(const t of [.5,.4,.6,.32,.68,.23,.77,.15,.85,.5]){
       ({x,y}=pointAt(t));
-      if(items.some(n=>x+w/2>n.x-2&&x-w/2<n.x+202&&y+12>n.y&&y-12<n.y+96))continue;
-      if(!placed.some(p=>Math.abs(p.y-y)<25&&Math.abs(p.x-x)<(p.w+w)/2+4))break;
+      if(context.items.some(n=>x+w/2>n.x-2&&x-w/2<n.x+202&&y+12>n.y&&y-12<n.y+96))continue;
+      if(!context.placed.some(p=>Math.abs(p.y-y)<25&&Math.abs(p.x-x)<(p.w+w)/2+4))break;
     }
-    placed.push({x,y,w});
-    return `<g data-edge="${esc(e.id)}" data-from="${esc(e.from)}" data-to="${esc(e.to)}" data-return="${/打回|退回|驳回|拒绝|reject|return/i.test(e.label)}" tabindex="0" role="button" aria-label="${esc(e.label||'交接')}" class="edge ${e.id===selectedEdge?'picked':''}"><title>${esc(e.label)} · ${esc(e.condition)}</title><path class="hit" d="${d}"/><path class="route" d="${d}" marker-end="url(#arrow)"/><g transform="translate(${x} ${y})"><rect x="${-w/2}" y="-11" width="${w}" height="22" rx="10"/><text text-anchor="middle" dy="4">${esc(short)}</text></g></g>`;
-  }).join('');
-  highlightEdges(hoverNode||(!selectedEdge&&selected));
+    context.placed.push({x,y,w});
+  }
+  paintEdge(edgeElement(e),e,d,x,y,w,short);
 }
+function drawAllEdges(positions,paths,items){
+  const layer=lineLayer();
+  const live=new Set(paths.map(e=>e.id));
+  for(const [id,g] of edgeEls)if(!live.has(id)){g.remove();edgeEls.delete(id)}
+  for(const id of Array.from(edgeEnds.keys()))if(!live.has(id))edgeEnds.delete(id);
+  const context={fast:false,used:[],placed:[],channels:new Map(),items};
+  let index=0;
+  for(const path of paths){
+    drawEdge(path,positions,context);
+    const g=edgeEls.get(path.id);
+    if(layer.children[index]!==g)layer.insertBefore(g,layer.children[index]||null);
+    index++;
+  }
+}
+function drawHandles(){
+  const svg=$('#handles');
+  if(!svg)return;
+  const edge=selectedEdge?doc.edges.find(e=>e.id===selectedEdge):null;
+  const ends=edge&&edgeEnds.get(edge.id);
+  if(!edge||!ends){
+    if(handleEls.size){for(const el of handleEls.values())el.remove();handleEls.clear()}
+    return;
+  }
+  for(const [key,point] of [['from',ends.from],['to',ends.to]]){
+    let circle=handleEls.get(key);
+    if(!circle){
+      circle=document.createElementNS(ns,'circle');
+      circle.setAttribute('r','7');circle.setAttribute('class','handle');circle.setAttribute('data-handle',key);
+      svg.append(circle);handleEls.set(key,circle);
+    }
+    if(circle.getAttribute('cx')!==String(point.x))circle.setAttribute('cx',String(point.x));
+    if(circle.getAttribute('cy')!==String(point.y))circle.setAttribute('cy',String(point.y));
+  }
+}
+function board(){
+  cancelAnimationFrame(pendingBoard);pendingBoard=0;
+  if(!doc)return;
+  const items=children(),positions=new Map(items.map(n=>[n.id,n]));
+  $('#board').style.width=Math.max(520,...items.map(n=>n.x+280))+'px';$('#board').style.height=Math.max(350,...items.map(n=>n.y+200))+'px';
+  paintNodes(items);
+  drawAllEdges(positions,doc.edges.filter(e=>positions.has(e.from)&&positions.has(e.to)),items);
+  drawHandles();
+  highlightEdges(hoverNode||(!selectedEdge&&selected));
+  scheduleMiniMap();
+}
+function scheduleDragBoard(){
+  if(!dragPending)dragPending=requestAnimationFrame(dragBoard);
+}
+function dragBoard(){
+  cancelAnimationFrame(dragPending);dragPending=0;
+  if(!doc)return;
+  const items=children(),positions=new Map(items.map(n=>[n.id,n]));
+  const active=new Set(drag?.ids||[]);
+  $('#board').style.width=Math.max(520,...items.map(n=>n.x+280))+'px';$('#board').style.height=Math.max(350,...items.map(n=>n.y+200))+'px';
+  paintNodes(items);
+  const context={fast:true,used:[],placed:[],channels:new Map(),items,skip:edge=>edge.id===selectedEdge||active.has(edge.from)||active.has(edge.to)};
+  for(const e of doc.edges)drawEdge(e,positions,context);
+  drawHandles();
+  highlightEdges(hoverNode||(!selectedEdge&&selected));
+  scheduleMiniMap();
+}
+let pendingMiniMap=0,miniLayout;
+function scheduleMiniMap(){if(!pendingMiniMap)pendingMiniMap=requestAnimationFrame(drawMiniMap)}
+function drawMiniMap(){
+  pendingMiniMap=0;if(!doc||$('#minimap').hidden)return;
+  miniLayout=minimapLayout(children(),camera.state,{width:vp.clientWidth,height:vp.clientHeight});
+  const svg=$('#minimap'),fragment=document.createDocumentFragment();
+  for(const n of miniLayout.nodes){
+    const rect=document.createElementNS(ns,'rect');rect.setAttribute('class','mini-node');rect.dataset.type=n.type;
+    for(const key of ['x','y','width','height'])rect.setAttribute(key,String(n[key]));fragment.append(rect);
+  }
+  const rect=document.createElementNS(ns,'rect');rect.setAttribute('class','mini-view');
+  for(const key of ['x','y','width','height'])rect.setAttribute(key,String(miniLayout.viewport[key]));fragment.append(rect);svg.replaceChildren(fragment);
+}
+$('#minimapToggle').onclick=()=>{
+  const svg=$('#minimap');svg.hidden=!svg.hidden;$('#minimapToggle').setAttribute('aria-expanded',String(!svg.hidden));
+  $('#minimapToggle').textContent=svg.hidden?'小地图 ▴':'小地图 ▾';if(!svg.hidden)scheduleMiniMap();
+};
+function navigateMiniMap(e){
+  if(!miniLayout)return;
+  const rect=$('#minimap').getBoundingClientRect(),world=miniLayout.worldAt((e.clientX-rect.left)*220/rect.width,(e.clientY-rect.top)*140/rect.height),state=camera.state;
+  camera.set({...state,x:vp.clientWidth/2-world.x*state.scale,y:vp.clientHeight/2-world.y*state.scale});
+}
+$('#minimap').onpointerdown=e=>{if(e.button!==0)return;$('#minimap').setPointerCapture(e.pointerId);navigateMiniMap(e)};
+$('#minimap').onpointermove=e=>{if(e.buttons&1)navigateMiniMap(e)};
+let searchResults=[];
+function showSearch(){if(!doc)return;const dialog=$('#searchDialog');if(!dialog.open)dialog.showModal();$('#searchInput').focus();renderSearch()}
+function renderSearch(){
+  searchResults=searchWorkflow(doc,bots,$('#searchInput').value);
+  const panel=$('#searchResults');panel.replaceChildren();
+  if(!searchResults.length){const text=document.createElement('p');text.textContent=$('#searchInput').value?'没有匹配结果':'输入关键词搜索所有层级';panel.append(text);return}
+  searchResults.forEach((result,i)=>{
+    const button=document.createElement('button');button.type='button';button.dataset.result=String(i);
+    const title=document.createElement('strong'),path=document.createElement('small');title.textContent=result.title;path.textContent=result.path;
+    button.append(title,path);panel.append(button);
+  });
+}
+$('#globalSearch').onclick=showSearch;
+$('#searchClose').onclick=()=>$('#searchDialog').close();
+$('#searchInput').oninput=renderSearch;
+$('#searchResults').onclick=e=>{
+  const button=e.target.closest('[data-result]');if(!button)return;
+  const result=searchResults[Number(button.dataset.result)],n=get(result?.nodeId);if(!n)return;
+  $('#searchDialog').close();current=result.layerId||'root';selected=n.id;selectedIds=n.type==='boundary'?new Set():new Set([n.id]);selectedEdge=null;
+  inspect();render();const box=visibleBox(),state=camera.state;
+  const scale=Math.max(state.scale,.85);
+  vp.classList.add('camera-smooth');camera.set({scale,x:box.x+box.width/2-(n.x+100)*scale,y:box.y+box.height/2-(n.y+48)*scale});
+  setTimeout(()=>vp.classList.remove('camera-smooth'),360);status('已定位：'+n.name);
+  const el=document.querySelector(`.node[data-id="${CSS.escape(n.id)}"]`);if(el){el.classList.add('pulse');el.addEventListener('animationend',()=>el.classList.remove('pulse'),{once:true})}
+};
+document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();showSearch()}});
 let hoverNode=null;
 function highlightEdges(id){
   for(const el of $('#lines').querySelectorAll('[data-edge]')){
@@ -153,7 +389,7 @@ function highlightEdges(id){
 $('#nodes').addEventListener('pointerover',e=>{hoverNode=e.target.closest('.node')?.dataset.id;highlightEdges(hoverNode||(!selectedEdge&&selected))});
 $('#nodes').addEventListener('pointerout',e=>{hoverNode=e.relatedTarget?.closest?.('.node')?.dataset.id;highlightEdges(hoverNode||(!selectedEdge&&selected))});
 function selectEdge(id){
-  selectedEdge=id;inspect();board();fields();controls();
+  selectedIds.clear();selectedEdge=id;inspect();board();fields();controls();
 }
 function connect(from,to,ports={}){
   if(viewing||!from||!to||from===to)return;
@@ -190,9 +426,16 @@ function fields(){
   const outgoing=doc.edges.filter(e=>e.from===n.id);
   const cross=doc.edges.filter(e=>(e.from===n.id&&get(e.to)?.type==='boundary')||(e.to===n.id&&get(e.from)?.type==='boundary'));
   const ports=doc.nodes.filter(i=>i.parent===n.id&&i.type==='boundary');
-  const preview=cross.length||ports.length?'<div class="cross-preview"><strong>跨层上下游</strong>'+
-    cross.map(e=>`<p>${esc(get(e.from)?.name)} → [${esc(e.label||'交接')}] → ${esc(get(e.to)?.name)}</p>`).join('')+
-    ports.map(p=>`<p>${esc(p.name)} · 本层连接 ${doc.edges.filter(e=>e.from===p.id||e.to===p.id).length} 条</p>`).join('')+'</div>':'';
+  const boundaryName=id=>{const node=get(id);return node?.type==='boundary'?(node.boundary?.direction==='in'?'上级入口':'返回上级出口'):node?.name||'已移除'};
+  const previewLines=[
+    ...cross.map(e=>`${boundaryName(e.from)} → [${e.label||'交接'}] → ${boundaryName(e.to)}`),
+    ...ports.map(p=>{const edge=doc.edges.find(e=>e.id===p.boundary.edgeId),other=get(edge?.from===n.id?edge?.to:edge?.from);
+      const kind=p.boundary.direction==='in'?'子流程入口':'子流程出口';
+      return `${kind} · ${other?.name||'上级节点已移除'} · [${edge?.label||'交接'}] · ${doc.edges.filter(e=>e.from===p.id||e.to===p.id).length} 条本层连接`})
+  ];
+  const preview=previewLines.length?'<div class="cross-preview"><strong>跨层上下游 · '+previewLines.length+' 条</strong>'+
+    previewLines.slice(0,2).map(line=>`<p>${esc(line)}</p>`).join('')+
+    (previewLines.length>2?`<details><summary>查看其余 ${previewLines.length-2} 条链路</summary>${previewLines.slice(2).map(line=>`<p>${esc(line)}</p>`).join('')}</details>`:'')+'</div>':'';
   $('#fields').innerHTML=preview+`<label>节点类型<select data-k="type">${options(Object.entries(types).filter(([id])=>id!=='boundary').map(([id,name])=>({id,name})),[n.type])}</select></label><label>节点名称<input data-k="name" value="${esc(n.name)}" ${/^(staff-|dept-)/.test(n.id)?'readonly':''}></label>
     <label>负责 Bot<select data-k="bot" ${n.id.startsWith('staff-')?'disabled':''}><option value="">未指定</option>${options(bots,[n.bot])}</select></label>
     ${[['input','输入物'],['output','输出物'],['gate','验收门禁 / 本层约束']].map(([k,l])=>`<label>${l}<textarea data-k="${k}">${esc(n[k])}</textarea></label>`).join('')}
@@ -292,7 +535,7 @@ function addNode(type,bot=null,point=null){
   const id='node-'+crypto.randomUUID();
   doc.nodes.push({id,parent:current,type,name:bot?.name||'新'+types[type],bot:bot?.id||'',input:'',output:'',gate:'',deps:[],
     x:Math.round(point.x),y:Math.round(point.y)});
-  selectedEdge=null;selected=id;change();render();
+  selectedEdge=null;selected=id;selectedIds=new Set([id]);change();render();
 }
 $('.components').onclick=e=>{if(e.target.dataset.add)addNode(e.target.dataset.add)};
 $('#roster').onclick=e=>{const b=bots.find(b=>b.id===e.target.dataset.bot);if(b)addNode('actor',b)};
@@ -300,12 +543,16 @@ $('#roster').ondragstart=e=>{if(e.target.dataset.bot)e.dataTransfer.setData('app
 $('#viewport').ondragover=e=>{if(!viewing&&e.dataTransfer.types.includes('application/x-dsh-bot'))e.preventDefault()};
 $('#viewport').ondrop=e=>{e.preventDefault();const bot=bots.find(b=>b.id===e.dataTransfer.getData('application/x-dsh-bot'));if(bot)addNode('actor',bot,camera.world(e.clientX,e.clientY))};
 function controls(){
+  $('#batchBar').hidden=selectedIds.size<2;
+  $('#batchCount').textContent='已选 '+selectedIds.size+' 个节点';
+  for(const button of $('#batchBar').querySelectorAll('button'))button.disabled=!!viewing;
   for(const el of document.querySelectorAll('#scopeType,#scopeTargets,#roomIds'))el.disabled=!!viewing||!doc;
   ai?.refresh();
   $('#undo').disabled=!!viewing||!undoStack.length;$('#redo').disabled=!!viewing||!redoStack.length;
   $('#restoreVersion').hidden=!viewing;$('#draftDot').hidden=!dirty||!!viewing;
   $('#lineStyle').textContent=doc?.lineStyle==='orthogonal'?'折线':'弧线';
   for(const el of document.querySelectorAll('[data-add],#publish,#import,#arrange,#connectLevels,#clearAll,#clearEvents,#lineStyle'))el.disabled=!!viewing||(!doc&&el.id!=='import');
+  if(publishing)$('#publish').disabled=true;
   $('#export').disabled=!doc;
   if(viewing)for(const el of document.querySelectorAll('#fields input,#fields textarea,#fields select,#fields button:not(#down):not(.edit-link)'))el.disabled=true;
 }
@@ -316,7 +563,7 @@ async function request(url){
 async function historyMenu(){
   const v=await request('/api/versions'),key=JSON.stringify(v.versions);
   if(versionKey!==key){versionKey=key;$('#history').innerHTML='<option value="">当前生效流程</option>'+
-    v.versions.map(id=>`<option value="${esc(id)}">历史方案 · ${esc(new Date(Number(id.split('-')[0])).toLocaleString('zh-CN'))}</option>`).join('');$('#history').value=viewing}
+    v.versions.map(id=>`<option value="${esc(id)}">${esc(versionName(id,'历史方案'))}</option>`).join('');$('#history').value=viewing}
   $('#deleteVersion').hidden=!viewing||!v.deletable.includes(viewing);
   $('#clearHistory').disabled=!v.deletable.length;
   $('#clearHistory').textContent='一键删除未应用的历史版本（'+v.deletable.length+'）';
@@ -336,7 +583,7 @@ $('#clearHistory').onclick=async()=>{
 };
 $('#deleteVersion').onclick=async()=>{
   const id=viewing;
-  if(!id||!confirm('永久删除历史版本 '+id+'？该版本的流程和 SOP 文件将从磁盘移除。'))return;
+  if(!id||!confirm('永久删除'+versionName(id,'历史方案')+'？该版本的流程和 SOP 文件将从磁盘移除。'))return;
   try{
     const r=await fetch('/api/version/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,confirm:id})});
     const value=await r.json();if(!r.ok)throw Error(value.error||'删除失败');
@@ -349,10 +596,10 @@ $('#history').onfocus=()=>historyMenu().catch(e=>status(e.message));
 $('#history').onchange=async e=>{
   const id=e.target.value;
   try{
-    if(!id){if(savedView){({doc,current,dirty,selected,selectedEdge}=savedView);savedView=null}viewing='';$('#sop').href='/api/sop';render();fit();rosterPanel();await load();status('已返回当前生效流程');$('#version').textContent='生效版本 '+base+(dirty?' · 有未发布编辑':'');return}
+    if(!id){if(savedView){({doc,current,dirty,selected,selectedEdge}=savedView);savedView=null}viewing='';$('#sop').href='/api/sop';render();fit();rosterPanel();await load();status('已返回当前生效流程');showVersion(base,'生效方案',dirty?' · 有未发布编辑':'');return}
     const v=await request('/api/version?id='+encodeURIComponent(id));
     if(!viewing)savedView={doc,current,dirty,selected,selectedEdge};
-    viewing=id;doc=normalize(v.doc);current=selected='root';selectedEdge=null;inspector.hidden=true;$('#version').textContent='历史版本 '+id+' · 只读';$('#sop').href='/api/sop?id='+encodeURIComponent(id);render();fit();rosterPanel();status('正在查看已发布流程')
+    viewing=id;doc=normalize(v.doc);current=selected='root';selectedEdge=null;inspector.hidden=true;showVersion(id,'历史方案',' · 只读');$('#sop').href='/api/sop?id='+encodeURIComponent(id);render();fit();rosterPanel();status('正在查看已发布流程')
     await historyMenu();
   }catch(err){e.target.value=viewing;status(err.message)}finally{controls()}
 };
@@ -364,33 +611,46 @@ async function load(force=false,fresh=false){
   if(loading)return;loading=true;
   try{
     const v=await request('/api/current'+(fresh?'?refresh=1':''));
-    bots=v.bots;sections=v.sections;rosterPanel();
+    bots=v.bots;sections=v.sections;botStatus=new Map(bots.filter(b=>b.status).map(b=>[b.id,b.status]));
+    $('#statusToggle').hidden=!botStatus.size;if(!botStatus.size)statusVisible=false;
+    rosterPanel();
     lastWarning=v.warning||'';$('#retry').hidden=!lastWarning;
-    if(lastWarning)status(lastWarning);else if(fresh)status('名册已刷新 · '+bots.length+' 位员工');
+    if(lastWarning)status(lastWarning,0);else if(fresh)status('名册已刷新 · '+bots.length+' 位员工',0);
     if(viewing)return;
-    if(dirty&&!force){if(v.version!==base)status('生效版本已变化，请导出草稿并重载后合并。');return}
+    if(dirty&&!force){if(v.version!==base)status('生效版本已变化，请导出草稿并重载后合并。',0);return}
     if(doc&&v.version===base&&!force)return;
     const initial=!doc;base=v.version;doc=normalize(v.doc);if(selectedEdge&&!doc.edges.some(e=>e.id===selectedEdge))selectedEdge=null;dirty=false;
     publishedSnapshot=JSON.stringify(doc);undoStack=[];redoStack=[];
     if(initial){
       try{const d=JSON.parse(localStorage.getItem(draftKey)||'null');
         if(d&&d.base===base){doc=importDoc(d.doc);dirty=true}
-        if(d&&d.base!==base)status('保留了旧版本草稿，当前显示已发布流程。')
-      }catch{status('本机草稿无法解析，已载入生效流程。')}
+        if(d&&d.base!==base)status('保留了旧版本草稿，当前显示已发布流程。',0)
+      }catch{status('本机草稿无法解析，已载入生效流程。',0)}
       const dept='dept-'+decodeURIComponent(location.hash.slice(1));if(get(dept))current=dept;
     }
     lastSnapshot=JSON.stringify(doc);if(dirty&&lastSnapshot!==publishedSnapshot)undoStack.push(publishedSnapshot);
     if(!get(current))current='root';
     if(!get(selected)&&!selectedEdge){selected=null;inspector.hidden=true}
-    $('#version').textContent='生效版本 '+base+(dirty?' · 已恢复草稿':'');render();if(initial)fit();
+    showVersion(base,'生效方案',dirty?' · 已恢复草稿':'');render();if(initial)fit();
     await historyMenu()
-  }catch(e){status(e.message);$('#retry').hidden=false}finally{loading=false;controls()}
+  }catch(e){status(e.message,0);$('#retry').hidden=false}finally{loading=false;controls()}
 }
 $('#retry').onclick=()=>load(false,true);
 $('#refreshRoster').onclick=()=>load(false,true);
 $('#crumbs').onclick=e=>{if(e.target.dataset.enter)enter(e.target.dataset.enter)};
 $('#constraints').onclick=()=>{if(!doc)return;selectedEdge=null;selected=current;inspect();fields();board();controls();$('#actions').open=false};
-$('#nodes').onclick=e=>{const el=e.target.closest('[data-id]');if(!el)return;if(e.target.closest('.delete-node'))deleteSelected(el.dataset.id);else if(e.target.closest('.drill')){if(get(el.dataset.id)?.type==='boundary')returnParent(el.dataset.id);else enter(el.dataset.id)}else{selectedEdge=null;selected=el.dataset.id;inspect();fields();board();controls()}};
+$('#nodes').onclick=e=>{
+  const el=e.target.closest('[data-id]');if(!el)return;
+  if(e.target.closest('.delete-node')){deleteSelected(el.dataset.id);return}
+  if(e.target.closest('.drill')){if(get(el.dataset.id)?.type==='boundary')returnParent(el.dataset.id);else enter(el.dataset.id);return}
+  const id=el.dataset.id;
+  if(e.shiftKey&&get(id)?.type!=='boundary'){
+    if(selectedIds.has(id))selectedIds.delete(id);else selectedIds.add(id);
+    selected=[...selectedIds].at(-1)||null;selectedEdge=null;
+  }else if(!selectedIds.has(id)||selectedIds.size<2){selectedIds=get(id)?.type==='boundary'?new Set():new Set([id]);selected=id;selectedEdge=null}
+  if(selectedIds.size<2&&selected){inspect();fields()}else inspector.hidden=true;
+  board();controls();
+};
 $('#nodes').onkeydown=e=>{if(e.target.dataset.id&&e.key==='Enter'){if(get(e.target.dataset.id)?.type==='boundary')returnParent(e.target.dataset.id);else enter(e.target.dataset.id)}};
 $('#fields').onclick=e=>{
   if(e.target.id==='returnParent'){returnParent(selected);return}
@@ -416,13 +676,27 @@ function deleteSelected(id){
   const parent=get(id)?.parent;
   if(!removeNode(doc,id))return;
   if(!get(current))current=parent||'root';
-  selected=null;selectedEdge=null;inspector.hidden=true;change();render();
+  selected=null;selectedIds.clear();selectedEdge=null;inspector.hidden=true;change();render();
   status('节点及关联连线已从草稿删除');
 }
+function deleteBatch(){
+  if(viewing||selectedIds.size<2)return;
+  const ids=[...selectedIds].filter(id=>get(id)?.type!=='boundary');
+  if(!ids.length)return;
+  if(!confirm('删除选中的 '+ids.length+' 个节点及其子流程和关联连线？可撤销，发布后生效。'))return;
+  for(const id of ids)removeNode(doc,id);
+  clearSelection();change();render();status('已批量删除 '+ids.length+' 个节点');
+}
+$('#batchBar').onclick=e=>{
+  if(e.target.id==='batchDelete'){deleteBatch();return}
+  const op=e.target.dataset.align;if(!op||viewing)return;
+  if(alignNodes(children(),selectedIds,op)){change();board();fit(false,selectedIds);status('已对齐选中节点，可撤销')}
+};
 document.addEventListener('keydown',e=>{
   if(!['Delete','Backspace'].includes(e.key)||e.isComposing||e.defaultPrevented||viewing||
      e.target.closest('input,textarea,select,[contenteditable]:not([contenteditable=false])'))return;
-  if(selected&&selected!==current&&!selectedEdge){e.preventDefault();deleteSelected(selected)}
+  if(selectedIds.size>1){e.preventDefault();deleteBatch()}
+  else if(selected&&selected!==current&&!selectedEdge){e.preventDefault();deleteSelected(selected)}
 });
 $('#fields').oninput=e=>{
   if(viewing)return;
@@ -437,29 +711,125 @@ $('#fields').oninput=e=>{
   } else n[k]=values;
   change();board();
 };
-let drag;
+let drag,handleDrag;
 $('#nodes').onpointerdown=e=>{
   const el=e.target.closest('.node');if(e.button!==0||drag||!el||e.target.closest('.drill,.delete-node'))return;
-  const n=get(el.dataset.id);selectedEdge=null;selected=n.id;inspect();fields();controls();if(viewing||n.type==='boundary'&&!e.target.closest('[data-port]'))return;
-  drag={pointer:e.pointerId,id:n.id,wire:e.target.closest('[data-port]')?.dataset.port,sx:e.clientX,sy:e.clientY,x:n.x,y:n.y};
+  if(e.shiftKey&&!e.target.closest('[data-port]'))return;
+  const n=get(el.dataset.id),wire=e.target.closest('[data-port]')?.dataset.port;
+  if(wire||!selectedIds.has(n.id))selectedIds=n.type==='boundary'?new Set():new Set([n.id]);
+  selectedEdge=null;selected=n.id;
+  if(selectedIds.size<2){inspect();fields()}else inspector.hidden=true;
+  controls();if(viewing||n.type==='boundary'&&!wire)return;
+  const ids=wire?[n.id]:selectedIds.size>1?[...selectedIds]:[n.id];
+  drag={pointer:e.pointerId,id:n.id,ids,wire,sx:e.clientX,sy:e.clientY,positions:ids.map(id=>({id,x:get(id).x,y:get(id).y}))};
   vp.classList.toggle('wiring',!!drag.wire);$('#nodes').setPointerCapture(e.pointerId);
 };
-$('#nodes').onpointermove=e=>{if(drag?.pointer!==e.pointerId)return;if(drag.wire){const a=anchorPoint(get(drag.id),drag.wire),b=camera.world(e.clientX,e.clientY);$('#preview path').setAttribute('d',`M ${a.x} ${a.y} L ${b.x} ${b.y}`);return}const n=get(drag.id);n.x=Math.round(drag.x+(e.clientX-drag.sx)/camera.scale);n.y=Math.round(drag.y+(e.clientY-drag.sy)/camera.scale);scheduleBoard()};
+$('#nodes').onpointermove=e=>{if(drag?.pointer!==e.pointerId)return;if(drag.wire){const a=anchorPoint(get(drag.id),drag.wire),b=camera.world(e.clientX,e.clientY);$('#preview path').setAttribute('d',`M ${a.x} ${a.y} L ${b.x} ${b.y}`);return}for(const p of drag.positions){const n=get(p.id);n.x=Math.round(p.x+(e.clientX-drag.sx)/camera.scale);n.y=Math.round(p.y+(e.clientY-drag.sy)/camera.scale)}scheduleDragBoard()};
 $('#nodes').onpointerup=e=>{
   if(drag?.pointer!==e.pointerId)return;const d=drag;drag=null;$('#preview path').removeAttribute('d');const n=get(d.id);
   if(d.wire){const port=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-port]');vp.classList.remove('wiring');const to=port?.closest('.node')?.dataset.id;if(to&&to!==n.id){connect(n.id,to,{fromAnchor:d.wire,toAnchor:port.dataset.port});return}}
-  else if(n.x!==d.x||n.y!==d.y)change();board();fields();controls();
+  else if(d.positions.some(p=>get(p.id).x!==p.x||get(p.id).y!==p.y))change();board();if(selectedIds.size<2)fields();controls();
 };
 $('#nodes').onpointercancel=e=>{
   if(drag?.pointer!==e.pointerId)return;
-  const n=get(drag.id);n.x=drag.x;n.y=drag.y;drag=null;vp.classList.remove('wiring');$('#preview path').removeAttribute('d');board();
+  for(const p of drag.positions){const n=get(p.id);n.x=p.x;n.y=p.y}drag=null;vp.classList.remove('wiring');$('#preview path').removeAttribute('d');board();
+};
+let marquee=null,pendingMarquee=null;
+const startMarquee=(e,initial)=>{
+  const rect=vp.getBoundingClientRect();
+  marquee={pointer:e.pointerId,x:e.clientX-rect.left,y:e.clientY-rect.top,world:camera.world(e.clientX,e.clientY),initial:initial?new Set(initial):new Set(selectedIds)};
+  pendingMarquee=null;vp.setPointerCapture(e.pointerId);$('#selectionBox').hidden=false;
+};
+vp.addEventListener('pointerdown',e=>{
+  if(e.button!==0||!e.shiftKey||!doc)return;
+  if(e.target.closest('.node,[data-edge]')){
+    // 从节点/连线附近起手拖动也能框选：先延迟接管，移动超阈值才转框选
+    pendingMarquee={pointer:e.pointerId,sx:e.clientX,sy:e.clientY,active:false};
+    return;
+  }
+  if(e.target.closest('button,input,select,textarea'))return;
+  e.preventDefault();e.stopImmediatePropagation();
+  startMarquee(e);
+},{capture:true});
+vp.addEventListener('pointermove',e=>{
+  if(pendingMarquee?.pointer===e.pointerId&&!pendingMarquee.active){
+    if(Math.abs(e.clientX-pendingMarquee.sx)+Math.abs(e.clientY-pendingMarquee.sy)>5){
+      pendingMarquee.active=true;startMarquee(e);
+    }else return;
+  }
+  if(marquee?.pointer!==e.pointerId)return;
+  const rect=vp.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top,box=$('#selectionBox');
+  box.style.left=Math.min(marquee.x,x)+'px';box.style.top=Math.min(marquee.y,y)+'px';
+  box.style.width=Math.abs(x-marquee.x)+'px';box.style.height=Math.abs(y-marquee.y)+'px';
+},{capture:true});
+function endMarquee(e){
+  if(marquee?.pointer!==e.pointerId){
+    if(pendingMarquee?.pointer===e.pointerId){pendingMarquee=null}
+    return;
+  }
+  const start=marquee;marquee=null;$('#selectionBox').hidden=true;
+  const rect=vp.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top;
+  if(e.type==='pointerup'&&Math.abs(x-start.x)+Math.abs(y-start.y)>5){
+    const end=camera.world(e.clientX,e.clientY);
+    selectedIds=new Set([...start.initial,...insideBox(children(),{x1:start.world.x,y1:start.world.y,x2:end.x,y2:end.y})]);
+    selected=[...selectedIds].at(-1)||null;selectedEdge=null;inspector.hidden=selectedIds.size!==1;
+    if(selectedIds.size===1)fields();board();controls();
+  }
+  e.preventDefault();e.stopImmediatePropagation();
+}
+vp.addEventListener('pointerup',endMarquee,{capture:true});
+vp.addEventListener('pointercancel',endMarquee,{capture:true});
+$('#handles').onpointerdown=e=>{
+  const circle=e.target.closest('.handle');if(e.button!==0||!circle||!selectedEdge)return;
+  const edge=doc.edges.find(x=>x.id===selectedEdge);if(!edge)return;
+  e.preventDefault();e.stopPropagation();
+  handleDrag={pointer:e.pointerId,handle:circle.dataset.handle,edge};
+  vp.classList.add('wiring');$('#handles').classList.add('dragging');
+  try{$('#handles').setPointerCapture(e.pointerId)}catch{}
+};
+$('#handles').onpointermove=e=>{
+  if(handleDrag?.pointer!==e.pointerId)return;
+  const ends=edgeEnds.get(handleDrag.edge.id);if(!ends)return;
+  const anchor=handleDrag.handle==='from'?ends.from:ends.to;
+  const b=camera.world(e.clientX,e.clientY);
+  $('#preview path').setAttribute('d',`M ${anchor.x} ${anchor.y} L ${b.x} ${b.y}`);
+};
+$('#handles').onpointerup=e=>{
+  if(handleDrag?.pointer!==e.pointerId)return;
+  const d=handleDrag;handleDrag=null;
+  $('#preview path').removeAttribute('d');
+  // 命中测试必须在撤掉 wiring/dragging 之前：端口的 pointer-events 由 .wiring .port 提供，
+  // 先移除类会让 elementFromPoint 打回节点本体，导致改接永远失效。
+  const port=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-port]');
+  vp.classList.remove('wiring');$('#handles').classList.remove('dragging');
+  const host=port?.closest('.node')?.dataset.id,key=port?.dataset.port;
+  if(host&&key&&anchors[key]){
+    if(d.handle==='from'){
+      if(d.edge.to===host&&key===d.edge.toAnchor){board();return}
+      d.edge.from=host;d.edge.fromAnchor=key;
+    }else{
+      if(d.edge.from===host&&key===d.edge.fromAnchor){board();return}
+      d.edge.to=host;d.edge.toAnchor=key;
+    }
+    change();board();fields();controls();status('已改接连线端点');
+  }else board();
+};
+$('#handles').onpointercancel=e=>{
+  if(handleDrag?.pointer!==e.pointerId)return;
+  handleDrag=null;$('#preview path').removeAttribute('d');
+  vp.classList.remove('wiring');$('#handles').classList.remove('dragging');board();
 };
 $('#reload').onclick=()=>{if((!dirty&&!savedView?.dirty)||confirm('放弃当前草稿并载入生效版本？')){viewing='';savedView=null;$('#history').value='';$('#sop').href='/api/sop';localStorage.removeItem(draftKey);load(true,true)}};
 $('#import').onclick=()=>$('#file').click();
 $('#file').onchange=async e=>{try{const file=e.target.files[0];if(!file||file.size>4*1024*1024)throw Error('文件过大');const value=importDoc(JSON.parse(await file.text()));doc=value;selectedEdge=null;current=selected='root';inspector.hidden=true;change();render();fit();status('已导入草稿，可复核后发布')}catch(err){status(err.message)}e.target.value=''};
 $('#export').onclick=()=>{const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'}));a.href=url;a.download='流程方案.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
 $('#publish').onclick=async()=>{
-  try{const r=await fetch('/api/publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({doc,base})});const v=await r.json();if(!r.ok)throw Error(v.error);dirty=false;localStorage.removeItem(draftKey);await load(true);status('已更新到 DSH · 生效版本 '+v.version)}catch(e){status(e.message)}
+  if(publishing||viewing||!doc)return;
+  if(!dirty){status('当前没有未发布更改');return}
+  const scope=$('#scopeSummary').textContent.replace(/^当前方案应用：/,'')||'全公司';
+  if(!confirm(`即将把当前草稿发布到 DSH 并立即生效。\n应用范围：${scope}\n方案包含 ${doc.nodes.length} 个节点、${doc.edges.length} 条连线。\n确认发布？`))return;
+  publishing=true;controls();
+  try{const r=await fetch('/api/publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({doc,base})});const v=await r.json();if(!r.ok)throw Error(v.error);dirty=false;localStorage.removeItem(draftKey);await load(true);status('已更新到 DSH · '+versionName(v.version,'生效方案'))}catch(e){status(e.message)}finally{publishing=false;controls()}
 };
 window.addEventListener('hashchange',()=>{if(doc)enter(get('dept-'+location.hash.slice(1))?'dept-'+location.hash.slice(1):'root')});
 ai=mountAI({getState:()=>({doc,current,selected,selectedEdge,readOnly:!!viewing}),

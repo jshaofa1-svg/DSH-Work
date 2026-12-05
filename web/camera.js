@@ -15,8 +15,9 @@ export function frameNodes(nodes, box, actualSize = false) {
   return {scale, x:box.x + box.width/2 - (left+right)*scale/2, y:box.y + box.height/2 - (top+bottom)*scale/2};
 }
 
-export function attachCamera(view, board, readout, onBlank) {
+export function attachCamera(view, board, readout, onBlank, onChange=()=>{}) {
   let camera = {x:0, y:0, scale:1};
+  let ready=false;
   const pointers = new Map();
   let moved = false;
   function set(next) {
@@ -27,6 +28,7 @@ export function attachCamera(view, board, readout, onBlank) {
     view.style.backgroundPosition = next.x+'px '+next.y+'px';
     readout.textContent = Math.round(next.scale*100)+'%';
     readout.title = '恢复 100% 并居中';
+    if(ready)onChange();
   }
   function local(clientX, clientY) {
     const rect = view.getBoundingClientRect();
@@ -75,5 +77,6 @@ export function attachCamera(view, board, readout, onBlank) {
   }
   for (const type of ['pointerup','pointercancel','lostpointercapture']) view.addEventListener(type,end);
   set(camera);
-  return {set, world, get scale(){return camera.scale}};
+  ready=true;
+  return {set, world, get scale(){return camera.scale},get state(){return {...camera}}};
 }

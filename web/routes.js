@@ -9,6 +9,18 @@ const xy=p=>p.x+' '+p.y;
 const side=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
 const crosses=(a,b,c,d)=>side(a,b,c)*side(a,b,d)<0&&side(c,d,a)*side(c,d,b)<0;
 const routedSegments=new WeakMap();
+const portSlots=new WeakMap();
+const portKey=(node,anchor)=>`${node.id??`${node.x},${node.y}`}:${anchor}`;
+function spreadPoint(node,anchor,slot){
+  const point=anchorPoint(node,anchor);
+  if(!slot)return point;
+  const offset=(slot%2?1:-1)*Math.ceil(slot/2)*20;
+  // A shared port keeps its direction, while each line touches a separate
+  // position on that side of the card. Corner ports exit at the top/bottom.
+  if(anchors[anchor][3])point.x=Math.max(node.x+8,Math.min(node.x+192,point.x+offset));
+  else point.y=Math.max(node.y+6,Math.min(node.y+90,point.y+offset));
+  return point;
+}
 const segments=points=>points.slice(1).map((end,i)=>[points[i],end]).filter(([a,b])=>distance(a,b)>1);
 function collisionScore(candidate,previous){
   let score=0;
@@ -168,7 +180,20 @@ function separateParallel(line,previous,nodes,source,target){
   return best;
 }
 export function route(a,b,edge,style,used,lane=0,nodes=[]){
-  const options=choices(a,b,edge.fromAnchor,edge.toAnchor,used);
+  const slots=portSlots.get(used)||new Map();
+  const options=choices(a,b,edge.fromAnchor,edge.toAnchor,used).map(option=>({
+    ...option,
+    p:spreadPoint(a,option.i,slots.get(portKey(a,option.i))||0),
+    q:spreadPoint(b,option.j,slots.get(portKey(b,option.j))||0)
+  }));
+  const reserve=option=>{
+    for(const [node,key] of [[a,option.i],[b,option.j]]){
+      const port=portKey(node,key);slots.set(port,(slots.get(port)||0)+1);
+    }
+    portSlots.set(used,slots);
+    used.push([option.p,option.q]);
+  };
+  const fast=!!edge.fast;
   if(style==='orthogonal'){
     const previous=routedSegments.get(used)||[];
     if(previous.length)for(const option of options)
@@ -176,9 +201,9 @@ export function route(a,b,edge,style,used,lane=0,nodes=[]){
     options.sort((x,y)=>x.cost-y.cost);
     let best,bestOption,score=Infinity,bestObstacle=Infinity,bestCollision=Infinity;
     // A small anchor shortlist lets the full path avoid crowded stubs as well as bends.
-    for(const option of options.slice(0,edge.fromAnchor&&edge.toAnchor?1:nodes.length?24:10)){
+    for(const option of options.slice(0,(fast||!!(edge.fromAnchor&&edge.toAnchor))?1:nodes.length?24:10)){
       const step=Math.max(20,Math.min(34,distance(option.p,option.q)*.1));
-      const offsets=[0,...Array.from({length:6},(_,i)=>[step*(i+1),-step*(i+1)]).flat()];
+      const offsets=fast?[0]:[0,...Array.from({length:6},(_,i)=>[step*(i+1),-step*(i+1)]).flat()];
       const startCount=used.filter(([x,y])=>distance(x,option.p)<1||distance(y,option.p)<1).length;
       const endCount=used.filter(([x,y])=>distance(x,option.q)<1||distance(y,option.q)<1).length;
       const fan=n=>n?(n%2?1:-1)*Math.ceil(n/2)*22:0;
@@ -190,7 +215,7 @@ export function route(a,b,edge,style,used,lane=0,nodes=[]){
         if(cost<score){score=cost;best=candidate;bestOption=option;bestObstacle=obstacle;bestCollision=collision}
       }
     }
-    if((bestObstacle||bestCollision)&&nodes.length){
+    if(!fast&&(bestObstacle||bestCollision)&&nodes.length){
       for(const option of options.slice(0,edge.fromAnchor&&edge.toAnchor?1:6)){
         const startCount=used.filter(([x,y])=>distance(x,option.p)<1||distance(y,option.p)<1).length;
         const endCount=used.filter(([x,y])=>distance(x,option.q)<1||distance(y,option.q)<1).length;
@@ -203,11 +228,11 @@ export function route(a,b,edge,style,used,lane=0,nodes=[]){
       }
     }
     if(previous.length&&best.segments.length)best=separateParallel(best,previous,nodes,a,b);
-    used.push([bestOption.p,bestOption.q]);
+    reserve(bestOption);
     routedSegments.set(used,[...previous,...best.segments]);
     return best;
   }
-  const {i:k,j:l,p,q}=options[0];used.push([p,q]);
+  const {i:k,j:l,p,q}=options[0];reserve(options[0]);
   const bend=Math.max(35,Math.min(140,distance(p,q)*.4)),span=Math.max(1,distance(p,q));
   const control=(v,key)=>({x:v.x+bend*anchors[key][2]-(q.y-p.y)*lane/span,y:v.y+bend*anchors[key][3]+(q.x-p.x)*lane/span});
   const c=control(p,k),d=control(q,l);
@@ -215,7 +240,19 @@ export function route(a,b,edge,style,used,lane=0,nodes=[]){
 }
 
 // Stable layer ordering even for graphs with feedback loops.
-export function arrange(nodes,edges){
+export function preventOverlaps(nodes,obstacles=[],gap=24){
+  const occupied=[...obstacles];
+  for(const n of [...nodes].sort((a,b)=>a.x-b.x||a.y-b.y)){
+    for(let attempt=0;attempt<occupied.length+1;attempt++){
+      const collisions=occupied.filter(o=>n.x<o.x+200+gap&&n.x+200+gap>o.x&&n.y<o.y+96+gap&&n.y+96+gap>o.y);
+      if(!collisions.length)break;
+      n.y=Math.max(...collisions.map(o=>o.y+96+gap));
+    }
+    occupied.push(n);
+  }
+  return nodes;
+}
+export function arrange(nodes,edges,obstacles=[]){
   const rows=new Map(nodes.map(n=>[n.id,{n,previous:[],next:[],rank:0}]));
   for(const e of edges){const a=rows.get(e.from),b=rows.get(e.to);if(a&&b){a.next.push(b);b.previous.push(a)}}
   const pending=new Set(rows.values()),layers=[];
@@ -228,4 +265,5 @@ export function arrange(nodes,edges){
     const center=v=>{const before=v.previous.filter(p=>p.rank<col);return before.length?before.reduce((n,p)=>n+p.n.y,0)/before.length:v.n.y};
     layer.sort((a,b)=>center(a)-center(b)||a.n.y-b.n.y).forEach(({n},row)=>{n.x=32+col*290;n.y=32+row*148});
   });
+  preventOverlaps(nodes,obstacles);
 }

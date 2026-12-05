@@ -6,12 +6,13 @@
 </head>
 <body><main id="workspace" aria-label="流程编排">
   <div id="viewport" tabindex="0" aria-label="流程画布"><div id="board">
-    <svg id="lines" aria-label="流程连线"></svg><div id="nodes"></div><svg id="preview" aria-hidden="true"><path/></svg>
+    <svg id="lines" aria-label="流程连线"></svg><div id="nodes"></div><svg id="preview" aria-hidden="true"><path/></svg><svg id="handles" aria-hidden="true"></svg>
   </div></div>
   <header id="toolbar" class="glass">
     <nav id="crumbs" aria-label="画布层级"></nav>
     <div class="tools">
       <button id="zoom" title="恢复 100% 并居中">100%</button><button id="fit">适应画布</button>
+      <button id="globalSearch" title="跨层搜索（Cmd+K）">搜索 ⌘K</button><button id="statusToggle" aria-pressed="false" title="显示员工运行状态">状态</button>
       <button id="lineStyle" title="切换全局连线样式">弧线</button><button id="fullscreen" aria-pressed="false">全屏</button>
       <details id="actions"><summary>流程 ▾</summary><div class="menu glass">
         <small id="version">正在读取生效版本</small>
@@ -34,6 +35,10 @@
       <span id="draftDot" title="有未发布草稿" aria-label="有未发布草稿" hidden>●</span><button id="publish" class="primary" title="更新到 DSH（发布生效）">更新到 DSH</button>
     </div>
   </header>
+  <div id="batchBar" class="glass" hidden><span id="batchCount"></span><button data-align="left">左对齐</button><button data-align="top">顶对齐</button><button data-align="horizontal">水平等距</button><button data-align="vertical">垂直等距</button><button id="batchDelete">批量删除</button></div>
+  <div id="selectionBox" hidden aria-hidden="true"></div>
+  <section id="minimapDock" class="glass"><button id="minimapToggle" aria-expanded="true">小地图 ▾</button><svg id="minimap" viewBox="0 0 220 140" role="img" aria-label="当前画布小地图"></svg></section>
+  <dialog id="searchDialog" aria-label="跨层搜索"><header><strong>跨层搜索</strong><button id="searchClose" aria-label="关闭搜索">×</button></header><input id="searchInput" type="search" placeholder="节点、Bot、事件或门禁关键词" autocomplete="off"><div id="searchResults" role="listbox"></div></dialog>
   <div id="libraryDock"><button id="libraryToggle" class="glass" aria-controls="library" aria-expanded="true">收起组件</button>
     <aside id="library" class="glass" aria-label="组件与员工">
       <h2>组件</h2><div class="components"><button data-add="actor">+ 主体</button><button data-add="event">+ 事件</button><button data-add="decision">+ 判定</button></div>

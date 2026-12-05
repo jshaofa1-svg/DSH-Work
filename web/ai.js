@@ -44,7 +44,7 @@ export function mountAI({getState,commit}) {
     panel.hidden=!open;toggle.hidden=open;toggle.setAttribute('aria-expanded',String(open));
     if(open)composer.focus();else toggle.focus();
   }
-  function say(text){notice.textContent=text; const status=document.querySelector('#status');if(status)status.textContent=text;}
+  function say(text){notice.textContent=text; if(window.__dshStatus)window.__dshStatus(text);else{const status=document.querySelector('#status');if(status)status.textContent=text;}}
   function row(role,text){
     const item=make('article','','ai-message'), name=make('small',role==='user'?'你':'智脑'), body=make('p',text);
     item.append(name,body);log.append(item);log.scrollTop=log.scrollHeight;return item;

@@ -38,6 +38,29 @@ test('orthogonal routes spread parallel links and scale their lead with distance
   const long=route({x:0,y:0},{x:620,y:0},{fromAnchor:'e',toAnchor:'w'},'orthogonal',[]);
   assert.ok(short.segments[0][1].x-short.segments[0][0].x<long.segments[0][1].x-long.segments[0][0].x);
 });
+test('shared source and target ports touch distinct positions on the card edge',()=>{
+  for(const style of ['orthogonal','curve']){
+    const source={id:'source',x:0,y:0},targets=[0,1,2].map((i)=>({id:'target-'+i,x:450,y:i*170})),used=[];
+    const outgoing=targets.map(target=>route(source,target,{fromAnchor:'e',toAnchor:'w'},style,used));
+    const starts=used.map(([point])=>point);
+    assert.deepEqual(starts.map(p=>p.x),[200,200,200]);
+    assert.equal(new Set(starts.map(p=>p.y)).size,3);
+    for(let i=0;i<starts.length;i++)for(let j=i+1;j<starts.length;j++)assert.ok(Math.abs(starts[i].y-starts[j].y)>=18);
+    if(style==='orthogonal')assert.deepEqual(outgoing.map(line=>line.segments[0][0]),starts);
+
+    const target={id:'target',x:750,y:400},sources=[0,1,2].map(i=>({id:'source-'+i,x:100,y:200+i*170})),incoming=[];
+    for(const from of sources)route(from,target,{fromAnchor:'e',toAnchor:'nw'},style,incoming);
+    const ends=incoming.map(([,point])=>point);
+    assert.deepEqual(ends.map(p=>p.y),[400+96*.06,400+96*.06,400+96*.06]);
+    assert.equal(new Set(ends.map(p=>p.x)).size,3);
+    for(let i=0;i<ends.length;i++)for(let j=i+1;j<ends.length;j++)assert.ok(Math.abs(ends[i].x-ends[j].x)>=14);
+
+    const middle={id:'middle',x:300,y:600},shared=[];
+    route(middle,{id:'right',x:650,y:600},{fromAnchor:'e',toAnchor:'w'},style,shared);
+    route({id:'left',x:0,y:600},middle,{fromAnchor:'e',toAnchor:'e'},style,shared);
+    assert.notEqual(shared[0][0].y,shared[1][1].y);
+  }
+});
 test('orthogonal route clears an intervening card with space around its border',()=>{
   const source={x:0,y:0},target={x:550,y:0},middle={x:260,y:-8};
   const line=route(source,target,{},'orthogonal',[],0,[source,middle,target]);

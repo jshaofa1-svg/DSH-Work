@@ -15,8 +15,12 @@ LABEL = re.compile(r'[\w\u4e00-\u9fff .:/()（）·+、，-]{1,86}', re.UNICODE)
 UNSAFE = re.compile(r'(?i)(?:password|bearer|secret|api.?key|token|sk-|gh[pousr]_|https?://|[a-z\d_]{30,})')
 BOT = {'id':'id','name':'label','sectionId':'id','sessionId':'id','segments':[{'sessionId':'id'}]}
 SCHEMA = {'mainBotId':'id', 'mainBotIds':['id'], 'sections':[{'id':'id','name':'label'}],'bots':{'*':BOT},
-          'rooms':{'*':{'sessions':{'*':'id'},'segments':{'*':[{'sessionId':'id'}]}}}}
-ENUM = set()
+          'rooms':{'*':{'sessions':{'*':'id'},'segments':{'*':[{'sessionId':'id'}]}}},
+          'works':{'*':{'from':'id','to':'id','at':'number','open':['id']}},
+          'exchanges':[{'from':'id','to':'id','time':'number','privateReply':'bool'}],
+          'questions':{'*':{'askedAt':'number'}},
+          'secretRequests':{'*':[{'askedAt':'number','status':'enum'}]}}
+ENUM = {'pending'}
 
 
 def project(buf, schema=SCHEMA):
@@ -87,11 +91,13 @@ def project(buf, schema=SCHEMA):
 def roster(state):
     sections = [s for s in state['sections'] if s.get('id') and s.get('name')]
     bots, owners, rooms, session_rooms = [], {}, [], {}
+    status = {}
     primary = next(iter(state.get('mainBotIds') or []), None) or state.get('mainBotId')
     for key, row in state['bots']:
         bot = row.get('id') or key
         if not bot: continue
         bots.append({'id':bot,'name':row.get('name') or 'Bot','section':None if bot==primary else row.get('sectionId'), 'primary':bot==primary,'sessionId':row.get('sessionId') or bot})
+        status[bot] = {'activeAt':0,'openWorks':0,'needsReview':False}
         for sid in [bot,row.get('sessionId'),*(s.get('sessionId') for s in row.get('segments',[]))]:
             if sid: owners[sid]=bot
     for room_id, room in state.get('rooms',[]):
@@ -105,6 +111,20 @@ def roster(state):
                 if bot and part.get('sessionId'):
                     owners[part['sessionId']]=bot
                     if room_id: session_rooms[part['sessionId']]=room_id
+    for _, work in state.get('works',[]):
+        owner=work.get('to') if work.get('to') in status else work.get('from')
+        if owner in status:
+            status[owner]['activeAt']=max(status[owner]['activeAt'],work.get('at') or 0)
+            status[owner]['openWorks']+=len(work.get('open') or [])
+    for event in state.get('exchanges',[]):
+        if event.get('privateReply'): continue
+        for owner in {event.get('from'),event.get('to')}:
+            if owner in status: status[owner]['activeAt']=max(status[owner]['activeAt'],event.get('time') or 0)
+    for owner, question in state.get('questions',[]):
+        if owner in status: status[owner]['needsReview']=True
+    for owner, records in state.get('secretRequests',[]):
+        if owner in status and any(r.get('status')=='pending' for r in records):status[owner]['needsReview']=True
+    for bot in bots: bot['status']=status[bot['id']]
     return {'sections':sections,'bots':bots,'owners':owners,'rooms':rooms,'sessionRooms':session_rooms}
 
 if __name__ == '__main__':
